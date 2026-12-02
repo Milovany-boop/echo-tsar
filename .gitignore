@@ -1,0 +1,18 @@
+# Системные файлы
+.DS_Store
+Thumbs.db
+
+# Папки с зависимостями
+node_modules/
+
+# Локальные файлы конфигурации (если появятся)
+.env
+local_config.js
+
+# Логи
+*.log
+npm-debug.log*
+
+# Файлы IDE
+.vscode/
+.idea/
