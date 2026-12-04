@@ -82,13 +82,11 @@ async function loadProfile(uid) {
   if (doc.exists) {
     userProfile = doc.data();
     
-    // ЗАЩИТА ОТ NaN: проверяем, что все данные корректны
     if (!userProfile.completedTasks || !Array.isArray(userProfile.completedTasks)) userProfile.completedTasks = [];
     if (!userProfile.unlockedHalls || !Array.isArray(userProfile.unlockedHalls)) userProfile.unlockedHalls = ["hall-1"];
     if (!userProfile.achievements || !Array.isArray(userProfile.achievements)) userProfile.achievements = [];
     if (!userProfile.stars || typeof userProfile.stars !== 'object') userProfile.stars = {};
     
-    // Жесткая проверка на числа
     if (typeof userProfile.score !== 'number' || isNaN(userProfile.score)) userProfile.score = 0;
     if (typeof userProfile.maxScore !== 'number' || isNaN(userProfile.maxScore)) userProfile.maxScore = 0;
     if (userProfile.score > userProfile.maxScore) userProfile.maxScore = userProfile.score;
@@ -109,7 +107,6 @@ async function loadProfile(uid) {
     userProfile.lastLogin = today;
     if (userProfile.streak > 1) showToast(`🔥 Серия: ${userProfile.streak} дней! Бонус +${userProfile.streak * 10}`, "success");
     
-    // Безопасное прибавление бонуса
     const bonus = (Number(userProfile.streak) || 1) * 10;
     userProfile.score += bonus;
     if (userProfile.score > userProfile.maxScore) userProfile.maxScore = userProfile.score;
@@ -122,7 +119,6 @@ async function loadProfile(uid) {
 async function updateFirestore() {
   if (!currentUser || !userProfile) return;
   
-  // Перед сохранением еще раз убеждаемся, что это числа
   userProfile.score = Number(userProfile.score) || 0;
   userProfile.maxScore = Number(userProfile.maxScore) || 0;
   if (userProfile.score > userProfile.maxScore) {
@@ -431,14 +427,12 @@ async function completeTask(customPoints) {
   const timeSec = (Date.now() - taskStartTime) / 1000;
   let speedBonus = Math.max(0, Math.floor(50 - timeSec / 2)); 
   
-  // Защита от строк и undefined в баллах задания
   let basePoints = Number(task.points) || 0;
   let finalPoints = basePoints + speedBonus;
   if (isNaN(finalPoints)) finalPoints = 0;
 
   userProfile.completedTasks.push(task.id);
   
-  // Защита текущего счета перед прибавлением
   let currentScore = Number(userProfile.score) || 0;
   userProfile.score = currentScore + finalPoints;
 
@@ -670,6 +664,7 @@ function renderGameMechanic(task) {
       <button id="btn-timeline" class="btn-solid" style="margin-top:15px;">Проверить</button>`;
   }
 
+  // --- ИСПРАВЛЕННЫЙ ПАЗЛ (ТЕПЕРЬ НА ПРОЦЕНТАХ) ---
   if (task.type === "puzzle") {
     const total = task.grid * task.grid;
     let pieces = shuffle(Array.from({length: total}, (_, i) => i));
@@ -701,9 +696,10 @@ function renderGameMechanic(task) {
     const piecesHtml = pieces.map((pos, idx) => {
       const row = Math.floor(pos / task.grid);
       const col = pos % task.grid;
-      const bgX = col * 100;
-      const bgY = row * 100;
-      return `<div class="puzzle-piece" data-pos="${pos}" data-correct="${idx}" style="background-image:url('public/images/paintings/${task.image}.jpg');background-size:300% 300%;background-position:-${bgX}px -${bgY}px;"></div>`;
+      // Используем проценты для правильного позиционирования на любых экранах
+      const bgX = col * (100 / (task.grid - 1));
+      const bgY = row * (100 / (task.grid - 1));
+      return `<div class="puzzle-piece" data-pos="${pos}" data-correct="${idx}" style="background-image:url('public/images/paintings/${task.image}.jpg');background-size:300% 300%;background-position:${bgX}% ${bgY}%;"></div>`;
     }).join("");
 
     return `<div class="puzzle-grid">${piecesHtml}</div>
@@ -889,7 +885,6 @@ function setupCrossword() {
 }
 
 function showFinalScreen() {
-  // Защита от NaN на финальном экране
   const finalScore = Number(userProfile.score) || 0;
   const starsTotal = Object.values(userProfile.stars || {}).reduce((a, b) => (Number(a)||0) + (Number(b)||0), 0);
 
