@@ -7,14 +7,24 @@ const firebaseConfig = {
   appId: "1:92350702451:web:7f1d5dc2897e684e2c5b06"
 };
 
+// ==========================================
+// СПИСОК EMAIL АДМИНИСТРАТОРОВ
+const ADMIN_EMAILS = [
+  "teacher@mail.ru",       // Почта преподавателя
+  "my-email@mail.ru"       // Твоя почта
+]; 
+// ==========================================
+
 firebase.initializeApp(firebaseConfig);
 const auth = firebase.auth();
 const db = firebase.firestore();
 const app = document.getElementById("app");
 
 let currentUser = null, userProfile = null;
+let isAdmin = false;
 let taskStartTime = 0, hintsUsedInTask = 0, hallErrors = 0, hallHints = 0, openedPaintings = 0, soundOn = true;
 let currentTaskCtx = null;
+let currentAdminTab = "tasks"; // Вкладка в админке: tasks или hints
 
 // --- Утилиты ---
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch])); }
@@ -64,6 +74,26 @@ function openModal(title, content) {
   `);
 }
 
+// --- Загрузка кастомных подсказок из Firebase ---
+async function loadCustomHints() {
+  try {
+    const doc = await db.collection("config").doc("hints").get();
+    if (doc.exists) {
+      const savedHints = doc.data();
+      // Внедряем сохраненные подсказки в объект GAME_DATA
+      GAME_DATA.halls.forEach(hall => {
+        hall.tasks.forEach(task => {
+          if (savedHints[task.id]) {
+            task.hints = savedHints[task.id];
+          }
+        });
+      });
+    }
+  } catch (err) {
+    console.error("Не удалось загрузить подсказки:", err);
+  }
+}
+
 // --- Лайтбокс ---
 function openLightbox(pId) {
   const meta = PAINTINGS_META[pId] || { author: "Неизвестен", title: "Картина", year: "" };
@@ -94,6 +124,11 @@ async function loadProfile(uid) {
     userProfile = { displayName: "Игрок", score: 0, maxScore: 0, completedTasks: [], unlockedHalls: ["hall-1"], achievements: [], stars: {} };
   }
   
+  isAdmin = (currentUser && ADMIN_EMAILS.includes(currentUser.email));
+
+  // Загружаем кастомные подсказки
+  await loadCustomHints();
+
   const today = new Date().setHours(0,0,0,0);
   const lastLogin = userProfile.lastLogin || 0;
   if (lastLogin < today) {
@@ -149,6 +184,9 @@ function navHtml(active) {
       <button class="nav-link ${active==="archive"?"active":""}" data-nav="archive">Архив</button>
       <button class="nav-link ${active==="profile"?"active":""}" data-nav="profile">Профиль</button>
       <button class="nav-link ${active==="leaderboard"?"active":""}" data-nav="leaderboard">Рекорды</button>
+      
+      ${isAdmin ? `<button class="nav-link ${active==="admin"?"active":""}" style="color:#e07a5f; border-color:#e07a5f;" data-nav="admin">⚙️ Админка</button>` : ""}
+      
     </div>
     <div class="nav-actions">
       <button class="icon-btn" id="sound-btn">${soundOn?'🔊':'🔇'}</button>
@@ -166,6 +204,7 @@ function attachNav() {
     if (b.dataset.nav === "archive") showArchive();
     if (b.dataset.nav === "leaderboard") showLeaderboard();
     if (b.dataset.nav === "profile") showProfile();
+    if (b.dataset.nav === "admin") showAdminPanel();
   });
   const logoutBtn = document.getElementById("logout-btn");
   if (logoutBtn) logoutBtn.onclick = () => auth.signOut();
@@ -231,7 +270,7 @@ function showGallery() {
   const progress = Math.min(100, Math.round((doneTasks / totalTasks) * 100));
 
   const hallsHtml = GAME_DATA.halls.map(h => {
-    const isUnlocked = userProfile.unlockedHalls.includes(h.id);
+    const isUnlocked = userProfile.unlockedHalls.includes(h.id) || isAdmin;
     const stars = userProfile.stars[h.id] || 0;
     return `<div class="hall-card ${isUnlocked?'':'locked'}" ${isUnlocked?`onclick="showHall('${h.id}')"`:''}>
       <img src="${h.preview}" onerror="this.style.display='none'">
@@ -251,6 +290,165 @@ function showGallery() {
   </div></main>`);
   attachNav();
 }
+
+// ==========================================
+// ОБНОВЛЕННАЯ ПАНЕЛЬ ПРЕПОДАВАТЕЛЯ (С ВКЛАДКАМИ)
+// ==========================================
+function showAdminPanel() {
+  if (!isAdmin) {
+    showToast("У вас нет доступа", "error");
+    return showStart();
+  }
+
+  // Переключатель вкладок
+  const tabsHtml = `
+    <div style="display: flex; gap: 10px; margin-bottom: 20px; border-bottom: 1px solid rgba(176,138,85,.3); padding-bottom: 10px;">
+      <button class="btn-ghost" style="${currentAdminTab === 'tasks' ? 'border-color: var(--gold); color: var(--gold);' : ''}" onclick="switchAdminTab('tasks')">📋 Список заданий</button>
+      <button class="btn-ghost" style="${currentAdminTab === 'hints' ? 'border-color: var(--gold); color: var(--gold);' : ''}" onclick="switchAdminTab('hints')">💡 Редактирование подсказок</button>
+    </div>
+  `;
+
+  let contentHtml = "";
+
+  // Вкладка 1: Задания (как было)
+  if (currentAdminTab === "tasks") {
+    contentHtml = GAME_DATA.halls.map(hall => {
+      const tasksHtml = hall.tasks.map(task => {
+        let answerDetails = "";
+        if (task.type === "read-quiz") answerDetails = `<b>Ответ:</b> ${esc(task.answer)}`;
+        else if (task.type === "author-quiz") answerDetails = `<b>Ответ:</b> ${esc(task.options[task.correct])}`;
+        else if (task.type === "quote-quiz") answerDetails = `<b>Ответ:</b> ${esc(task.options[task.correct])}`;
+        else if (task.type === "multi-quiz") answerDetails = `<b>Вопросов:</b> ${task.questions.length}`;
+        else if (task.type === "wordle") answerDetails = `<b>Слово:</b> ${esc(task.word)}`;
+        else if (task.type === "code-lock") answerDetails = `<b>Правильно:</b> Картины с Салосом`;
+        else if (task.type === "timeline") answerDetails = `<b>Порядок:</b> ${task.events.join(" → ")}`;
+
+        return `
+          <tr style="border-bottom: 1px solid rgba(176,138,85,.2);">
+            <td style="padding: 10px;"><code style="color:#e07a5f;">${esc(task.id)}</code></td>
+            <td style="padding: 10px; font-weight: bold; color: var(--gold);">${esc(task.title)}</td>
+            <td style="padding: 10px;"><span class="badge">${esc(task.type)}</span></td>
+            <td style="padding: 10px;">${task.points}</td>
+            <td style="padding: 10px; font-size: 0.9rem;">${answerDetails}</td>
+          </tr>
+        `;
+      }).join("");
+
+      return `
+        <div style="margin-bottom: 40px; background: var(--panel); border-radius: 12px; overflow: hidden; border: 1px solid rgba(176,138,85,.3);">
+          <div style="background: #1a1714; padding: 15px 20px; border-bottom: 1px solid rgba(176,138,85,.3);">
+            <h3 style="color: var(--gold); font-family: var(--font-d); margin: 0;">${esc(hall.title)}</h3>
+          </div>
+          <table style="width: 100%; border-collapse: collapse; text-align: left;">
+            <thead>
+              <tr style="background: rgba(0,0,0,0.2); font-size: 0.85rem; color: var(--muted);">
+                <th style="padding: 10px;">ID</th>
+                <th style="padding: 10px;">Название</th>
+                <th style="padding: 10px;">Тип</th>
+                <th style="padding: 10px;">Баллы</th>
+                <th style="padding: 10px;">Правильный ответ</th>
+              </tr>
+            </thead>
+            <tbody>${tasksHtml}</tbody>
+          </table>
+        </div>
+      `;
+    }).join("");
+  }
+
+  // Вкладка 2: Редактирование подсказок
+  if (currentAdminTab === "hints") {
+    contentHtml = `
+      <p style="color: var(--muted); margin-bottom: 20px;">Изменяйте тексты подсказок. Пустое поле означает, что подсказка не показывается.</p>
+      <button class="btn-solid" style="margin-bottom: 20px; background: #4CAF50;" onclick="saveAdminHints()">💾 Сохранить все изменения</button>
+    `;
+
+    contentHtml += GAME_DATA.halls.map(hall => {
+      const tasksHtml = hall.tasks.map(task => {
+        let hintsInputs = "";
+        for (let i = 0; i < 3; i++) {
+          const val = task.hints[i] ? esc(task.hints[i]) : "";
+          hintsInputs += `
+            <div style="margin-bottom: 8px; display: flex; gap: 10px; align-items: center;">
+              <span style="font-size: 0.8rem; color: var(--muted); width: 80px;">Уровень ${i+1}:</span>
+              <input type="text" class="admin-hint-input" data-taskid="${task.id}" data-level="${i}" value="${val}" 
+                style="flex: 1; padding: 8px; background: #111; color: var(--text); border: 1px solid rgba(176,138,85,.5); border-radius: 5px;">
+            </div>
+          `;
+        }
+
+        return `
+          <div style="background: #1a1714; border-radius: 8px; padding: 15px; margin-bottom: 15px; border-left: 3px solid var(--gold);">
+            <h4 style="color: var(--gold); margin-bottom: 10px; font-size: 1.1rem;">${esc(task.title)} <span style="font-size: 0.8rem; color: var(--muted); font-weight: normal;">(${task.id})</span></h4>
+            ${hintsInputs}
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div style="margin-bottom: 40px;">
+          <h3 style="color: var(--text); font-family: var(--font-d); font-size: 1.5rem; margin-bottom: 15px;">${esc(hall.title)}</h3>
+          ${tasksHtml}
+        </div>
+      `;
+    }).join("");
+
+    contentHtml += `<button class="btn-solid" style="background: #4CAF50;" onclick="saveAdminHints()">💾 Сохранить все изменения</button>`;
+  }
+
+  render(`
+    ${navHtml("admin")}
+    <main><div class="container" style="padding-top: 40px; padding-bottom: 60px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+        <h2 style="font-family: var(--font-d); font-size: 2.2rem; color: var(--text); margin: 0;">Панель преподавателя</h2>
+        <button class="btn-solid" style="width: auto; padding: 10px 20px; background: var(--gold); color: #000;" onclick="showGallery()">🎮 В игру</button>
+      </div>
+      
+      ${tabsHtml}
+      ${contentHtml}
+
+    </div></main>
+  `);
+  attachNav();
+}
+
+// Функция переключения вкладок в админке
+window.switchAdminTab = (tab) => {
+  currentAdminTab = tab;
+  showAdminPanel();
+};
+
+// Функция сохранения подсказок в Firebase
+window.saveAdminHints = async () => {
+  const newHints = {};
+  document.querySelectorAll(".admin-hint-input").forEach(input => {
+    const taskId = input.dataset.taskid;
+    const level = parseInt(input.dataset.level);
+    if (!newHints[taskId]) newHints[taskId] = [];
+    newHints[taskId][level] = input.value.trim();
+  });
+
+  // Очищаем пустые значения в конце
+  for (let taskId in newHints) {
+    newHints[taskId] = newHints[taskId].filter(h => h !== "" && h !== undefined);
+  }
+
+  try {
+    await db.collection("config").doc("hints").set(newHints);
+    showToast("Подсказки успешно сохранены!", "success");
+    
+    // Обновляем локальные данные без перезагрузки
+    GAME_DATA.halls.forEach(hall => {
+      hall.tasks.forEach(task => {
+        if (newHints[task.id]) task.hints = newHints[task.id];
+        else task.hints = []; // Если всё стерли
+      });
+    });
+  } catch (err) {
+    showToast("Ошибка сохранения: " + err.message, "error");
+  }
+};
+
 
 function showArchive() {
   const docsHtml = ARCHIVE_DOCS.map(d => {
@@ -395,10 +593,17 @@ function startTask(taskId, hallId) {
   
   let content = renderGameMechanic(task);
   let hintsHtml = `<div style="margin-top:20px;padding:10px;border:1px dashed var(--gold);border-radius:8px;"><h4 style="color:var(--gold);margin-bottom:5px;">Подсказки</h4>`;
-  const costs = [10, 20, 30];
-  task.hints.forEach((h, i) => {
-    hintsHtml += `<button class="btn-ghost" style="width:100%;margin-bottom:5px;font-size:0.8rem;" onclick="buyHint(this, '${esc(h)}', ${costs[i]})">Уровень ${i+1} (-${costs[i]} б.)</button>`;
-  });
+  
+  if (!task.hints || task.hints.length === 0) {
+    hintsHtml += `<p style="font-size: 0.8rem; color: var(--muted);">Для этого задания подсказок нет.</p>`;
+  } else {
+    const costs = [10, 20, 30];
+    task.hints.forEach((h, i) => {
+      if (h) {
+        hintsHtml += `<button class="btn-ghost" style="width:100%;margin-bottom:5px;font-size:0.8rem;" onclick="buyHint(this, '${esc(h)}', ${costs[i] || 10})">Уровень ${i+1} (-${costs[i] || 10} б.)</button>`;
+      }
+    });
+  }
   hintsHtml += `</div>`;
 
   openModal(task.title, content + hintsHtml);
@@ -664,7 +869,6 @@ function renderGameMechanic(task) {
       <button id="btn-timeline" class="btn-solid" style="margin-top:15px;">Проверить</button>`;
   }
 
-  // --- ИСПРАВЛЕННЫЙ ПАЗЛ (ТЕПЕРЬ НА ПРОЦЕНТАХ) ---
   if (task.type === "puzzle") {
     const total = task.grid * task.grid;
     let pieces = shuffle(Array.from({length: total}, (_, i) => i));
@@ -696,7 +900,6 @@ function renderGameMechanic(task) {
     const piecesHtml = pieces.map((pos, idx) => {
       const row = Math.floor(pos / task.grid);
       const col = pos % task.grid;
-      // Используем проценты для правильного позиционирования на любых экранах
       const bgX = col * (100 / (task.grid - 1));
       const bgY = row * (100 / (task.grid - 1));
       return `<div class="puzzle-piece" data-pos="${pos}" data-correct="${idx}" style="background-image:url('public/images/paintings/${task.image}.jpg');background-size:300% 300%;background-position:${bgX}% ${bgY}%;"></div>`;
