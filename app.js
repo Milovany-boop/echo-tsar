@@ -10,8 +10,9 @@ const firebaseConfig = {
 // ==========================================
 // СПИСОК EMAIL АДМИНИСТРАТОРОВ
 const ADMIN_EMAILS = [
-  "teacher@mail.ru",       // Почта преподавателя
-  "my-email@mail.ru"       // Твоя почта
+      "alkir.nsk@gmail.com", 
+       "moldovanov.matveyka@gmail.com",
+      "leratumaykina08@mail.ru"   
 ]; 
 // ==========================================
 
