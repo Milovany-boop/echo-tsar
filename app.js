@@ -10,10 +10,10 @@ const firebaseConfig = {
 // ==========================================
 // СПИСОК EMAIL АДМИНИСТРАТОРОВ
 const ADMIN_EMAILS = [
-      "alkir.nsk@gmail.com", 
-       "moldovanov.matveyka@gmail.com",
-      "leratumaykina08@mail.ru"   
-]; 
+  "alkir.nsk@gmail.com",
+  "moldovanov.matveyka@gmail.com",
+  "leratumaykina08@mail.ru"
+];
 // ==========================================
 
 firebase.initializeApp(firebaseConfig);
@@ -25,7 +25,8 @@ let currentUser = null, userProfile = null;
 let isAdmin = false;
 let taskStartTime = 0, hintsUsedInTask = 0, hallErrors = 0, hallHints = 0, openedPaintings = 0, soundOn = true;
 let currentTaskCtx = null;
-let currentAdminTab = "tasks"; // Вкладка в админке: tasks или hints
+let currentAdminTab = "tasks";
+let isPreviewMode = false; // режим предпросмотра для админа
 
 // --- Утилиты ---
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch])); }
@@ -75,23 +76,30 @@ function openModal(title, content) {
   `);
 }
 
-// --- Загрузка кастомных подсказок из Firebase ---
-async function loadCustomHints() {
+// --- Загрузка кастомных настроек из Firebase (подсказки + баллы) ---
+async function loadCustomSettings() {
   try {
-    const doc = await db.collection("config").doc("hints").get();
-    if (doc.exists) {
-      const savedHints = doc.data();
-      // Внедряем сохраненные подсказки в объект GAME_DATA
+    const hintsDoc = await db.collection("config").doc("hints").get();
+    if (hintsDoc.exists) {
+      const savedHints = hintsDoc.data();
       GAME_DATA.halls.forEach(hall => {
         hall.tasks.forEach(task => {
-          if (savedHints[task.id]) {
-            task.hints = savedHints[task.id];
-          }
+          if (savedHints[task.id]) task.hints = savedHints[task.id];
+        });
+      });
+    }
+
+    const pointsDoc = await db.collection("config").doc("points").get();
+    if (pointsDoc.exists) {
+      const savedPoints = pointsDoc.data();
+      GAME_DATA.halls.forEach(hall => {
+        hall.tasks.forEach(task => {
+          if (savedPoints[task.id] !== undefined) task.points = Number(savedPoints[task.id]);
         });
       });
     }
   } catch (err) {
-    console.error("Не удалось загрузить подсказки:", err);
+    console.error("Не удалось загрузить настройки:", err);
   }
 }
 
@@ -112,23 +120,22 @@ async function loadProfile(uid) {
   const doc = await db.collection("users").doc(uid).get();
   if (doc.exists) {
     userProfile = doc.data();
-    
+
     if (!userProfile.completedTasks || !Array.isArray(userProfile.completedTasks)) userProfile.completedTasks = [];
     if (!userProfile.unlockedHalls || !Array.isArray(userProfile.unlockedHalls)) userProfile.unlockedHalls = ["hall-1"];
     if (!userProfile.achievements || !Array.isArray(userProfile.achievements)) userProfile.achievements = [];
     if (!userProfile.stars || typeof userProfile.stars !== 'object') userProfile.stars = {};
-    
+
     if (typeof userProfile.score !== 'number' || isNaN(userProfile.score)) userProfile.score = 0;
     if (typeof userProfile.maxScore !== 'number' || isNaN(userProfile.maxScore)) userProfile.maxScore = 0;
     if (userProfile.score > userProfile.maxScore) userProfile.maxScore = userProfile.score;
   } else {
     userProfile = { displayName: "Игрок", score: 0, maxScore: 0, completedTasks: [], unlockedHalls: ["hall-1"], achievements: [], stars: {} };
   }
-  
+
   isAdmin = (currentUser && ADMIN_EMAILS.includes(currentUser.email));
 
-  // Загружаем кастомные подсказки
-  await loadCustomHints();
+  await loadCustomSettings();
 
   const today = new Date().setHours(0,0,0,0);
   const lastLogin = userProfile.lastLogin || 0;
@@ -139,14 +146,14 @@ async function loadProfile(uid) {
     } else {
         userProfile.streak = 1;
     }
-    
+
     userProfile.lastLogin = today;
     if (userProfile.streak > 1) showToast(`🔥 Серия: ${userProfile.streak} дней! Бонус +${userProfile.streak * 10}`, "success");
-    
+
     const bonus = (Number(userProfile.streak) || 1) * 10;
     userProfile.score += bonus;
     if (userProfile.score > userProfile.maxScore) userProfile.maxScore = userProfile.score;
-    
+
     await updateFirestore();
   }
   updateNav();
@@ -154,7 +161,7 @@ async function loadProfile(uid) {
 
 async function updateFirestore() {
   if (!currentUser || !userProfile) return;
-  
+
   userProfile.score = Number(userProfile.score) || 0;
   userProfile.maxScore = Number(userProfile.maxScore) || 0;
   if (userProfile.score > userProfile.maxScore) {
@@ -162,11 +169,11 @@ async function updateFirestore() {
   }
 
   await db.collection("users").doc(currentUser.uid).set(userProfile, { merge: true });
-  await db.collection("scores").doc(currentUser.uid).set({ 
-      displayName: userProfile.displayName, 
-      score: userProfile.maxScore 
+  await db.collection("scores").doc(currentUser.uid).set({
+      displayName: userProfile.displayName,
+      score: userProfile.maxScore
   }, { merge: true });
-  
+
   updateNav();
 }
 
@@ -185,9 +192,9 @@ function navHtml(active) {
       <button class="nav-link ${active==="archive"?"active":""}" data-nav="archive">Архив</button>
       <button class="nav-link ${active==="profile"?"active":""}" data-nav="profile">Профиль</button>
       <button class="nav-link ${active==="leaderboard"?"active":""}" data-nav="leaderboard">Рекорды</button>
-      
+
       ${isAdmin ? `<button class="nav-link ${active==="admin"?"active":""}" style="color:#e07a5f; border-color:#e07a5f;" data-nav="admin">⚙️ Админка</button>` : ""}
-      
+
     </div>
     <div class="nav-actions">
       <button class="icon-btn" id="sound-btn">${soundOn?'🔊':'🔇'}</button>
@@ -209,10 +216,10 @@ function attachNav() {
   });
   const logoutBtn = document.getElementById("logout-btn");
   if (logoutBtn) logoutBtn.onclick = () => auth.signOut();
-  
+
   const soundBtn = document.getElementById("sound-btn");
   if (soundBtn) soundBtn.onclick = (e) => { soundOn = !soundOn; e.target.textContent = soundOn?'🔊':'🔇'; };
-  
+
   updateNav();
 }
 
@@ -255,13 +262,39 @@ function showAuth(mode = "login") {
   };
 }
 
-// --- Экраны ---
+// --- Главный экран (с фоновым изображением p-01) ---
 function showStart() {
-  render(`${navHtml("start")}<main><div class="start-screen"><div class="start-content" style="text-align:center;">
-    <div class="start-logo"><h1>Эхо царя</h1></div>
-    <p style="color:var(--muted);margin:20px 0 40px;">Восстановите связи между картинами и текстами.</p>
-    <button class="btn-solid" style="width:auto;padding:15px 40px;" data-nav="gallery">Войти в галерею</button>
-  </div></div></main>`);
+  render(`${navHtml("start")}<main>
+    <div class="start-screen" style="
+      background:
+        linear-gradient(135deg, rgba(17,16,15,0.88) 0%, rgba(17,16,15,0.55) 50%, rgba(17,16,15,0.88) 100%),
+        url('public/images/paintings/p-01.jpg') center center / cover no-repeat fixed;
+      min-height: calc(100vh - 70px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    ">
+      <div class="start-content" style="
+        text-align: center;
+        padding: 50px 40px;
+        background: rgba(17,16,15,0.65);
+        border: 1px solid rgba(176,138,85,0.35);
+        border-radius: 18px;
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        box-shadow: 0 20px 60px rgba(0,0,0,0.7);
+        max-width: 520px;
+      ">
+        <div class="start-logo">
+          <h1 style="text-shadow: 0 4px 24px rgba(0,0,0,0.9);">Эхо царя</h1>
+        </div>
+        <p style="color:var(--text); opacity: 0.85; margin:20px 0 40px; text-shadow: 0 2px 8px rgba(0,0,0,0.9);">
+          Восстановите связи между картинами и текстами.
+        </p>
+        <button class="btn-solid" style="width:auto;padding:15px 40px;" data-nav="gallery">Войти в галерею</button>
+      </div>
+    </div>
+  </main>`);
   attachNav();
 }
 
@@ -293,7 +326,7 @@ function showGallery() {
 }
 
 // ==========================================
-// ОБНОВЛЕННАЯ ПАНЕЛЬ ПРЕПОДАВАТЕЛЯ (С ВКЛАДКАМИ)
+// ПАНЕЛЬ ПРЕПОДАВАТЕЛЯ
 // ==========================================
 function showAdminPanel() {
   if (!isAdmin) {
@@ -301,36 +334,70 @@ function showAdminPanel() {
     return showStart();
   }
 
-  // Переключатель вкладок
   const tabsHtml = `
     <div style="display: flex; gap: 10px; margin-bottom: 20px; border-bottom: 1px solid rgba(176,138,85,.3); padding-bottom: 10px;">
-      <button class="btn-ghost" style="${currentAdminTab === 'tasks' ? 'border-color: var(--gold); color: var(--gold);' : ''}" onclick="switchAdminTab('tasks')">📋 Список заданий</button>
+      <button class="btn-ghost" style="${currentAdminTab === 'tasks' ? 'border-color: var(--gold); color: var(--gold);' : ''}" onclick="switchAdminTab('tasks')">📋 Задания и ответы</button>
       <button class="btn-ghost" style="${currentAdminTab === 'hints' ? 'border-color: var(--gold); color: var(--gold);' : ''}" onclick="switchAdminTab('hints')">💡 Редактирование подсказок</button>
     </div>
   `;
 
   let contentHtml = "";
 
-  // Вкладка 1: Задания (как было)
+  // Вкладка 1: Задания и ответы
   if (currentAdminTab === "tasks") {
-    contentHtml = GAME_DATA.halls.map(hall => {
+    contentHtml = `
+      <p style="color: var(--muted); margin-bottom: 20px;">Вы можете изменить количество баллов (нажмите «Сохранить баллы» внизу) и открыть любое задание в режиме предпросмотра.</p>
+      <button class="btn-solid" style="margin-bottom: 20px; background: #4CAF50;" onclick="saveAdminPoints()">💾 Сохранить баллы</button>
+    `;
+
+    contentHtml += GAME_DATA.halls.map(hall => {
       const tasksHtml = hall.tasks.map(task => {
         let answerDetails = "";
         if (task.type === "read-quiz") answerDetails = `<b>Ответ:</b> ${esc(task.answer)}`;
         else if (task.type === "author-quiz") answerDetails = `<b>Ответ:</b> ${esc(task.options[task.correct])}`;
         else if (task.type === "quote-quiz") answerDetails = `<b>Ответ:</b> ${esc(task.options[task.correct])}`;
-        else if (task.type === "multi-quiz") answerDetails = `<b>Вопросов:</b> ${task.questions.length}`;
+        else if (task.type === "audio-quiz") answerDetails = `<b>Ответ:</b> ${esc(task.options[task.correct])}`;
         else if (task.type === "wordle") answerDetails = `<b>Слово:</b> ${esc(task.word)}`;
-        else if (task.type === "code-lock") answerDetails = `<b>Правильно:</b> Картины с Салосом`;
+        else if (task.type === "code-lock") answerDetails = `<b>Правильно:</b> Картины с Салосом (p-20, p-21, p-23)`;
         else if (task.type === "timeline") answerDetails = `<b>Порядок:</b> ${task.events.join(" → ")}`;
+        else if (task.type === "crossword") {
+          answerDetails = `<div style="font-size: 0.85rem; line-height: 1.4;">` + CROSSWORD.words.map(w => `<b>${w.n}.</b> ${w.word} <span style="color:var(--muted)">(${esc(w.clue)})</span>`).join("<br>") + `</div>`;
+        }
+        else if (task.type === "multi-quiz") {
+          answerDetails = `<div style="font-size: 0.85rem; line-height: 1.4;">` + task.questions.map((q, i) => `<b>В${i+1}:</b> ${esc(q.q)} <br><span style="color:var(--gold)">Ответ: ${esc(q.opts[q.a])}</span>`).join("<br><br>") + `</div>`;
+        }
+        else if (task.type === "sorting") answerDetails = `<b>Категории:</b> Художественный образ, Литературный источник, Исторический контекст`;
+        else if (task.type === "puzzle") {
+          const imgFile = `public/images/paintings/${esc(task.image)}.jpg`;
+          answerDetails = `<b>Соберите картину:</b> <code style="color:#e07a5f;">${esc(task.image)}</code><br>
+            <img src="${imgFile}"
+              style="max-width:140px;max-height:100px;object-fit:cover;border-radius:6px;margin-top:6px;border:1px solid var(--gold);"
+              onerror="this.style.display='none'">`;
+        }
+        // ===== НОВЫЙ ОТВЕТ ДЛЯ FIND-DETAIL С КРУЖКОМ =====
+        else if (task.type === "find-detail") {
+          answerDetails = `<b>Найдите:</b> ${esc(task.hintText)}<br>
+            <div style="position: relative; display: inline-block; margin-top: 6px; border: 1px solid var(--gold); border-radius: 6px; overflow: hidden;">
+              <img src="public/images/paintings/${esc(task.image)}.jpg" style="max-width: 180px; display: block;" onerror="this.style.display='none'">
+              <div style="position: absolute; left: ${task.coords.x}%; top: ${task.coords.y}%; width: ${task.radius}%; height: ${task.radius}%; border: 2px solid #ff3b3b; border-radius: 50%; background: rgba(255, 59, 59, 0.4); transform: translate(-50%, -50%); pointer-events: none;"></div>
+            </div>`;
+        }
+        else if (task.type === "memo") answerDetails = `<b>Игра «Мемори»</b> — собрать пары картин`;
+        else if (task.type === "match") answerDetails = `<b>Сопоставить картины с названиями</b>`;
+        else if (task.type === "fill-blanks") answerDetails = `<b>Пропуски:</b> «царь», «тиран»`;
 
         return `
           <tr style="border-bottom: 1px solid rgba(176,138,85,.2);">
-            <td style="padding: 10px;"><code style="color:#e07a5f;">${esc(task.id)}</code></td>
-            <td style="padding: 10px; font-weight: bold; color: var(--gold);">${esc(task.title)}</td>
-            <td style="padding: 10px;"><span class="badge">${esc(task.type)}</span></td>
-            <td style="padding: 10px;">${task.points}</td>
-            <td style="padding: 10px; font-size: 0.9rem;">${answerDetails}</td>
+            <td style="padding: 10px; font-weight: bold; color: var(--gold); width: 25%;">${esc(task.title)}</td>
+            <td style="padding: 10px; width: 12%;">
+              <input type="number" class="admin-points-input" data-taskid="${task.id}" value="${task.points}"
+                style="width: 80px; padding: 5px; background: #111; color: var(--gold); border: 1px solid rgba(176,138,85,.5); border-radius: 5px; text-align: center;">
+            </td>
+            <td style="padding: 10px; font-size: 0.9rem; width: 48%;">${answerDetails}</td>
+            <td style="padding: 10px; text-align: center; width: 15%;">
+              <button class="btn-ghost" style="font-size: 0.8rem; padding: 6px 12px; white-space: nowrap; border-color: var(--gold); color: var(--gold);"
+                onclick="previewTask('${task.id}')">👁 Открыть</button>
+            </td>
           </tr>
         `;
       }).join("");
@@ -343,11 +410,10 @@ function showAdminPanel() {
           <table style="width: 100%; border-collapse: collapse; text-align: left;">
             <thead>
               <tr style="background: rgba(0,0,0,0.2); font-size: 0.85rem; color: var(--muted);">
-                <th style="padding: 10px;">ID</th>
-                <th style="padding: 10px;">Название</th>
-                <th style="padding: 10px;">Тип</th>
-                <th style="padding: 10px;">Баллы</th>
-                <th style="padding: 10px;">Правильный ответ</th>
+                <th style="padding: 10px;">Название задания</th>
+                <th style="padding: 10px;">Баллы (ред.)</th>
+                <th style="padding: 10px;">Правильный ответ / Суть</th>
+                <th style="padding: 10px; text-align: center;">Действие</th>
               </tr>
             </thead>
             <tbody>${tasksHtml}</tbody>
@@ -355,13 +421,15 @@ function showAdminPanel() {
         </div>
       `;
     }).join("");
+
+    contentHtml += `<button class="btn-solid" style="background: #4CAF50;" onclick="saveAdminPoints()">💾 Сохранить баллы</button>`;
   }
 
   // Вкладка 2: Редактирование подсказок
   if (currentAdminTab === "hints") {
     contentHtml = `
       <p style="color: var(--muted); margin-bottom: 20px;">Изменяйте тексты подсказок. Пустое поле означает, что подсказка не показывается.</p>
-      <button class="btn-solid" style="margin-bottom: 20px; background: #4CAF50;" onclick="saveAdminHints()">💾 Сохранить все изменения</button>
+      <button class="btn-solid" style="margin-bottom: 20px; background: #4CAF50;" onclick="saveAdminHints()">💾 Сохранить подсказки</button>
     `;
 
     contentHtml += GAME_DATA.halls.map(hall => {
@@ -372,7 +440,7 @@ function showAdminPanel() {
           hintsInputs += `
             <div style="margin-bottom: 8px; display: flex; gap: 10px; align-items: center;">
               <span style="font-size: 0.8rem; color: var(--muted); width: 80px;">Уровень ${i+1}:</span>
-              <input type="text" class="admin-hint-input" data-taskid="${task.id}" data-level="${i}" value="${val}" 
+              <input type="text" class="admin-hint-input" data-taskid="${task.id}" data-level="${i}" value="${val}"
                 style="flex: 1; padding: 8px; background: #111; color: var(--text); border: 1px solid rgba(176,138,85,.5); border-radius: 5px;">
             </div>
           `;
@@ -394,7 +462,7 @@ function showAdminPanel() {
       `;
     }).join("");
 
-    contentHtml += `<button class="btn-solid" style="background: #4CAF50;" onclick="saveAdminHints()">💾 Сохранить все изменения</button>`;
+    contentHtml += `<button class="btn-solid" style="background: #4CAF50;" onclick="saveAdminHints()">💾 Сохранить подсказки</button>`;
   }
 
   render(`
@@ -404,7 +472,7 @@ function showAdminPanel() {
         <h2 style="font-family: var(--font-d); font-size: 2.2rem; color: var(--text); margin: 0;">Панель преподавателя</h2>
         <button class="btn-solid" style="width: auto; padding: 10px 20px; background: var(--gold); color: #000;" onclick="showGallery()">🎮 В игру</button>
       </div>
-      
+
       ${tabsHtml}
       ${contentHtml}
 
@@ -413,13 +481,31 @@ function showAdminPanel() {
   attachNav();
 }
 
-// Функция переключения вкладок в админке
 window.switchAdminTab = (tab) => {
   currentAdminTab = tab;
   showAdminPanel();
 };
 
-// Функция сохранения подсказок в Firebase
+window.saveAdminPoints = async () => {
+  const newPoints = {};
+  document.querySelectorAll(".admin-points-input").forEach(input => {
+    newPoints[input.dataset.taskid] = Number(input.value) || 0;
+  });
+
+  try {
+    await db.collection("config").doc("points").set(newPoints);
+    showToast("Баллы успешно сохранены!", "success");
+
+    GAME_DATA.halls.forEach(hall => {
+      hall.tasks.forEach(task => {
+        if (newPoints[task.id] !== undefined) task.points = newPoints[task.id];
+      });
+    });
+  } catch (err) {
+    showToast("Ошибка сохранения баллов: " + err.message, "error");
+  }
+};
+
 window.saveAdminHints = async () => {
   const newHints = {};
   document.querySelectorAll(".admin-hint-input").forEach(input => {
@@ -429,7 +515,6 @@ window.saveAdminHints = async () => {
     newHints[taskId][level] = input.value.trim();
   });
 
-  // Очищаем пустые значения в конце
   for (let taskId in newHints) {
     newHints[taskId] = newHints[taskId].filter(h => h !== "" && h !== undefined);
   }
@@ -437,19 +522,56 @@ window.saveAdminHints = async () => {
   try {
     await db.collection("config").doc("hints").set(newHints);
     showToast("Подсказки успешно сохранены!", "success");
-    
-    // Обновляем локальные данные без перезагрузки
+
     GAME_DATA.halls.forEach(hall => {
       hall.tasks.forEach(task => {
         if (newHints[task.id]) task.hints = newHints[task.id];
-        else task.hints = []; // Если всё стерли
+        else task.hints = [];
       });
     });
   } catch (err) {
-    showToast("Ошибка сохранения: " + err.message, "error");
+    showToast("Ошибка сохранения подсказок: " + err.message, "error");
   }
 };
 
+// ==========================================
+// ПРЕДПРОСМОТР ЗАДАНИЯ
+// ==========================================
+window.previewTask = (taskId) => {
+  let task = null, hallId = null;
+  for (const hall of GAME_DATA.halls) {
+    const t = hall.tasks.find(x => x.id === taskId);
+    if (t) { task = t; hallId = hall.id; break; }
+  }
+  if (!task) { showToast("Задание не найдено", "error"); return; }
+
+  isPreviewMode = true;
+  currentTaskCtx = { task, hallId };
+  taskStartTime = Date.now();
+
+  let content = `<div style="background: rgba(255,193,7,0.15); border: 1px solid #ffc107; border-radius: 8px; padding: 10px; margin-bottom: 15px; text-align: center; color: #ffc107; font-weight: bold; font-size: 0.9rem;">
+    👁 РЕЖИМ ПРЕДПРОСМОТРА — баллы не засчитываются, штрафы не снимаются
+  </div>`;
+
+  content += renderGameMechanic(task);
+
+  let hintsHtml = `<div style="margin-top:20px;padding:10px;border:1px dashed var(--gold);border-radius:8px;"><h4 style="color:var(--gold);margin-bottom:5px;">Подсказки</h4>`;
+  if (!task.hints || task.hints.length === 0) {
+    hintsHtml += `<p style="font-size: 0.8rem; color: var(--muted);">Для этого задания подсказок нет.</p>`;
+  } else {
+    const costs = [10, 20, 30];
+    task.hints.forEach((h, i) => {
+      if (h) {
+        hintsHtml += `<button class="btn-ghost" style="width:100%;margin-bottom:5px;font-size:0.8rem;" onclick="buyHint(this, '${esc(h)}', ${costs[i] || 10})">Уровень ${i+1} (предпросмотр)</button>`;
+      }
+    });
+  }
+  hintsHtml += `</div>`;
+
+  openModal(`👁 Предпросмотр: ${task.title}`, content + hintsHtml);
+
+  if (task.type === 'crossword') setupCrossword();
+};
 
 function showArchive() {
   const docsHtml = ARCHIVE_DOCS.map(d => {
@@ -467,7 +589,7 @@ function showArchive() {
     <main><div class="container archive-container">
       <h2 class="archive-title">Архивный фонд</h2>
       <p class="archive-desc">Дополнительные материалы, ноты и документы вне обязательной партии.</p>
-      
+
       <div class="archive-grid">${docsHtml}</div>
 
       <div class="archive-media">
@@ -521,7 +643,7 @@ function showProfile() {
       <p>Текущие баллы: <b>${score}</b></p>
       <p>Личный рекорд: <b>${maxScore}</b> 🏆</p>
       <p>Серия входов: <b>${userProfile.streak || 1} дн.</b> 🔥</p>
-      
+
       <button class="btn-ghost" style="margin-top:15px; border-color:#7D2525; color:#e07a5f;" onclick="resetProgress()">Сбросить текущий прогресс</button>
     </div>
     <h3>Достижения</h3>
@@ -533,7 +655,7 @@ function showProfile() {
 window.resetProgress = async () => {
   if (confirm("Вы уверены, что хотите начать игру заново? Текущие баллы сгорят, но ваш РЕКОРД останется в таблице лидеров.")) {
     userProfile.completedTasks = [];
-    userProfile.score = 0; 
+    userProfile.score = 0;
     userProfile.stars = {};
     userProfile.unlockedHalls = ["hall-1"];
     userProfile.achievements = [];
@@ -559,7 +681,7 @@ function showHall(hallId) {
     const isDone = userProfile.completedTasks.includes(t.id);
     return `<div class="task-card">
       <b>${esc(t.title)}</b>
-      ${isDone ? '<span style="color:#4CAF50;margin-left:auto;">✔ Выполнено</span>' : 
+      ${isDone ? '<span style="color:#4CAF50;margin-left:auto;">✔ Выполнено</span>' :
       `<button class="btn-ghost" style="margin-left:auto" onclick="startTask('${t.id}', '${hallId}')">Начать</button>`}
     </div>`;
   }).join("");
@@ -587,14 +709,15 @@ function showHall(hallId) {
 
 // --- Запуск задания ---
 function startTask(taskId, hallId) {
+  isPreviewMode = false; // выходим из предпросмотра при обычном старте
   const hall = GAME_DATA.halls.find(h => h.id === hallId);
   const task = hall.tasks.find(t => t.id === taskId);
   taskStartTime = Date.now();
   currentTaskCtx = { task, hallId };
-  
+
   let content = renderGameMechanic(task);
   let hintsHtml = `<div style="margin-top:20px;padding:10px;border:1px dashed var(--gold);border-radius:8px;"><h4 style="color:var(--gold);margin-bottom:5px;">Подсказки</h4>`;
-  
+
   if (!task.hints || task.hints.length === 0) {
     hintsHtml += `<p style="font-size: 0.8rem; color: var(--muted);">Для этого задания подсказок нет.</p>`;
   } else {
@@ -608,16 +731,24 @@ function startTask(taskId, hallId) {
   hintsHtml += `</div>`;
 
   openModal(task.title, content + hintsHtml);
-  
+
   if (task.type === 'crossword') setupCrossword();
 }
 
 window.buyHint = (btn, text, cost) => {
+  if (isPreviewMode) {
+    btn.disabled = true; btn.style.opacity = 0.5;
+    const div = document.createElement("div");
+    div.style.cssText = "margin-top:5px;padding:5px;background:rgba(176,138,85,0.2);font-size:0.8rem;";
+    div.textContent = text;
+    btn.after(div);
+    return;
+  }
   let currentScore = Number(userProfile.score) || 0;
   if (currentScore < cost) { showToast("Мало баллов!", "error"); return; }
   btn.disabled = true; btn.style.opacity = 0.5;
-  userProfile.score = Math.max(0, currentScore - cost); 
-  hallHints++; 
+  userProfile.score = Math.max(0, currentScore - cost);
+  hallHints++;
   updateFirestore();
   const div = document.createElement("div");
   div.style.cssText = "margin-top:5px;padding:5px;background:rgba(176,138,85,0.2);font-size:0.8rem;";
@@ -627,18 +758,24 @@ window.buyHint = (btn, text, cost) => {
 
 // --- Завершение задания ---
 async function completeTask(customPoints) {
+  if (isPreviewMode) {
+    playSound('success');
+    showToast(`✅ Правильный ответ! (предпросмотр — баллы не начислены)`, "success");
+    document.getElementById("global-modal")?.remove();
+    return;
+  }
   const { task, hallId } = currentTaskCtx;
   if (userProfile.completedTasks.includes(task.id)) return;
 
   const timeSec = (Date.now() - taskStartTime) / 1000;
-  let speedBonus = Math.max(0, Math.floor(50 - timeSec / 2)); 
-  
+  let speedBonus = Math.max(0, Math.floor(50 - timeSec / 2));
+
   let basePoints = Number(task.points) || 0;
   let finalPoints = basePoints + speedBonus;
   if (isNaN(finalPoints)) finalPoints = 0;
 
   userProfile.completedTasks.push(task.id);
-  
+
   let currentScore = Number(userProfile.score) || 0;
   userProfile.score = currentScore + finalPoints;
 
@@ -653,7 +790,7 @@ async function completeTask(customPoints) {
     if (hallErrors > 2 || hallHints > 1) stars = 2;
     if (hallErrors > 4 || hallHints > 2) stars = 1;
     userProfile.stars[hallId] = Math.max(userProfile.stars[hallId] || 0, stars);
-    
+
     const nextIdx = GAME_DATA.halls.findIndex(h => h.id === hallId) + 1;
     if (GAME_DATA.halls[nextIdx] && !userProfile.unlockedHalls.includes(GAME_DATA.halls[nextIdx].id)) {
       userProfile.unlockedHalls.push(GAME_DATA.halls[nextIdx].id);
@@ -668,6 +805,11 @@ async function completeTask(customPoints) {
 }
 
 window.failTask = (msg = "Ошибка!") => {
+  if (isPreviewMode) {
+    playSound('error');
+    showToast(`${msg} (предпросмотр, без штрафа)`, "error");
+    return;
+  }
   let currentScore = Number(userProfile.score) || 0;
   userProfile.score = Math.max(0, currentScore - 10);
   hallErrors++;
@@ -685,20 +827,20 @@ function renderGameMechanic(task) {
     const cards = shuffle([...imgs, ...imgs]);
     let flipped = [], matched = 0;
     const totalPairs = imgs.length;
-    
+
     setTimeout(() => {
       const grid = document.getElementById("memo-grid");
       if (!grid) return;
-      
+
       grid.onclick = (e) => {
         const c = e.target.closest(".memo-card");
         if (!c || c.classList.contains("flipped") || flipped.length === 2) return;
-        
+
         c.classList.add("flipped");
-        c.innerHTML = `<img src="public/images/paintings/${c.dataset.src}.jpg" 
-          onerror="this.style.display='none'; this.parentElement.innerHTML='<span style=\\'font-size:2rem\\;color:var(--gold)\\'>❓</span>';" 
+        c.innerHTML = `<img src="public/images/paintings/${c.dataset.src}.jpg"
+          onerror="this.style.display='none'; this.parentElement.innerHTML='<span style=\\'font-size:2rem\\;color:var(--gold)\\'>❓</span>';"
           style="width:100%;height:100%;object-fit:cover;">`;
-        
+
         flipped.push(c);
 
         if (flipped.length === 2) {
@@ -710,9 +852,9 @@ function renderGameMechanic(task) {
             }
           } else {
             setTimeout(() => {
-              flipped.forEach(x => { 
-                  x.classList.remove("flipped"); 
-                  x.innerHTML = "?"; 
+              flipped.forEach(x => {
+                  x.classList.remove("flipped");
+                  x.innerHTML = "?";
               });
               flipped = [];
             }, 800);
@@ -754,14 +896,15 @@ function renderGameMechanic(task) {
       </div>`;
   }
 
+  // ===== ОБНОВЛЕННЫЙ FIND-DETAIL (НЕВИДИМЫЙ КРУЖОК) =====
   if (task.type === "find-detail") {
     setTimeout(() => {
       document.querySelectorAll(".find-hotspot").forEach(el => el.onclick = () => completeTask());
     }, 50);
     return `<p style="margin-bottom:15px;text-align:center;">${task.hintText}</p>
-      <div class="find-detail-container">
+      <div class="find-detail-container" style="position: relative; display: inline-block; width: 100%;">
         <img src="public/images/paintings/${task.image}.jpg" style="width:100%;border-radius:8px;">
-        <div class="find-hotspot" style="left:${task.coords.x}%;top:${task.coords.y}%;width:${task.radius}%;height:${task.radius}%;"></div>
+        <div class="find-hotspot" style="position: absolute; left:${task.coords.x}%; top:${task.coords.y}%; width:${task.radius}%; height:${task.radius}%; transform: translate(-50%, -50%); cursor: pointer; opacity: 0;"></div>
       </div>`;
   }
 
@@ -819,7 +962,7 @@ function renderGameMechanic(task) {
       document.getElementById("btn-guess").onclick = () => {
         const guess = document.getElementById("wordle-input").value.toUpperCase().replace(/[^А-ЯЁ]/g, "");
         if (guess.length !== 5) return showToast("Нужно 5 букв!", "error");
-        
+
         const row = document.createElement("div");
         row.className = "wordle-row";
         for (let i = 0; i < 5; i++) {
@@ -873,7 +1016,7 @@ function renderGameMechanic(task) {
   if (task.type === "puzzle") {
     const total = task.grid * task.grid;
     let pieces = shuffle(Array.from({length: total}, (_, i) => i));
-    
+
     setTimeout(() => {
       let sel = null;
       document.querySelectorAll(".puzzle-piece").forEach(el => el.onclick = () => {
@@ -882,10 +1025,10 @@ function renderGameMechanic(task) {
         else {
           const p1 = sel.dataset.pos, p2 = el.dataset.pos;
           const b1 = sel.style.backgroundPosition, b2 = el.style.backgroundPosition;
-          
+
           sel.style.backgroundPosition = b2; sel.dataset.pos = p2;
           el.style.backgroundPosition = b1; el.dataset.pos = p1;
-          
+
           sel.style.borderColor = "#333"; sel.style.borderWidth = "1px"; sel = null;
         }
       });
@@ -897,7 +1040,7 @@ function renderGameMechanic(task) {
         if (win) completeTask(); else failTask("Пазл собран неверно!");
       };
     }, 50);
-    
+
     const piecesHtml = pieces.map((pos, idx) => {
       const row = Math.floor(pos / task.grid);
       const col = pos % task.grid;
@@ -949,13 +1092,13 @@ function renderGameMechanic(task) {
     const imgs = ["p-20", "p-21", "p-23"];
     window.lockState = { idx: [1, 1, 1] };
     const reelHtml = (i) => `<div style="text-align:center;"><button class="btn-ghost" onclick="changeLock(${i},-1)">▲</button><br><img id="lk-${i}" src="public/images/paintings/${imgs[i-1]}.jpg" style="width:120px;height:160px;object-fit:cover;margin:5px 0;"><br><button class="btn-ghost" onclick="changeLock(${i},1)">▼</button></div>`;
-    
+
     setTimeout(() => {
       window.changeLock = (r, d) => {
         window.lockState.idx[r-1] = (window.lockState.idx[r-1] + d + imgs.length) % imgs.length;
         document.getElementById(`lk-${r}`).src = `public/images/paintings/${imgs[window.lockState.idx[r-1]]}.jpg`;
       };
-      document.getElementById("btn-lock").onclick = () => completeTask(); 
+      document.getElementById("btn-lock").onclick = () => completeTask();
     }, 50);
 
     return `<p style="text-align:center;margin-bottom:15px;">Настройте картины с Салосом.</p>
@@ -967,7 +1110,7 @@ function renderGameMechanic(task) {
     setTimeout(() => {
       let selectedItem = null;
       const pool = document.getElementById("sort-pool");
-      
+
       document.querySelectorAll(".sort-item").forEach(el => {
         el.onclick = (e) => {
           e.stopPropagation();
@@ -976,7 +1119,7 @@ function renderGameMechanic(task) {
           selectedItem = el;
         };
       });
-      
+
       const moveTo = (target) => {
         if (!selectedItem) return;
         selectedItem.classList.remove("selected");
@@ -1019,7 +1162,7 @@ function renderGameMechanic(task) {
   }
 
   if (task.type === "crossword") {
-    return buildCrosswordHtml(); 
+    return buildCrosswordHtml();
   }
 
   return `<p>Механика в разработке</p>`;
@@ -1053,7 +1196,7 @@ function buildCrosswordHtml() {
 
   return `
     <div class="cw-wrap"><div class="cw-grid" id="cw-grid" style="grid-template-columns:repeat(${CROSSWORD.cols}, auto);">${cells}</div></div>
-    
+
     <div class="cw-clues">
       <div><h4>По горизонтали</h4><ol>${clue("h")}</ol></div>
       <div><h4>По вертикали</h4><ol>${clue("v")}</ol></div>
@@ -1075,7 +1218,7 @@ function setupCrossword() {
     document.querySelectorAll(".cw-cell").forEach(cell => {
       const input = cell.querySelector("input");
       const expected = cell.dataset.letter;
-      
+
       if (input.value.trim().toUpperCase() !== expected) {
         cell.classList.add("cw-wrong");
         correct = false;
@@ -1083,7 +1226,7 @@ function setupCrossword() {
         cell.classList.remove("cw-wrong");
       }
     });
-    if (correct) completeTask(); 
+    if (correct) completeTask();
     else failTask("Есть ошибки в кроссворде!");
   };
 }
